@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <title>azerv1 | v1.9 Crime Scene</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <style>
+        :root { --chalk: rgba(255, 255, 255, 0.8); --active: #00ff88; }
+        body { margin: 0; background: #000; color: white; font-family: 'Courier New', monospace; overflow: hidden; }
+        
+        #ar-layer { position: fixed; inset: 0; display: none; }
+        canvas { width: 100%; height: 100%; transform: scaleX(-1); object-fit: cover; z-index: 1; }
+        video { position: absolute; width: 1px; height: 1px; opacity: 0; }
+
+        /* Cinayet Mahalli Silüeti (Chalk Outline) */
+        #chalk-container { 
+            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; 
+            pointer-events: none; z-index: 5; 
+        }
+        .chalk-outline {
+            width: 75%; height: 90%;
+            border: 3px dashed var(--chalk);
+            border-radius: 45% 45% 10% 10% / 15% 15% 5% 5%;
+            filter: drop-shadow(0 0 5px white);
+            transition: all 0.4s ease;
+        }
+
+        .hud { 
+            position: absolute; top: 20px; left: 20px; z-index: 10; 
+            background: rgba(255,255,255,0.1); backdrop-filter: blur(5px);
+            padding: 15px; border: 1px solid white; color: white;
+        }
+        .rec-indicator { color: red; animation: blink 0.8s infinite; font-weight: bold; }
+        @keyframes blink { 50% { opacity: 0; } }
+        .btn-init { padding: 20px 40px; background: white; border: none; font-weight: bold; cursor: pointer; letter-spacing: 2px; }
+    </style>
+</head>
+<body>
+
+    <div id="scr-start" style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; text-align: center;">
+        <h2 style="border: 2px solid white; padding: 20px;">AZERV1 // SCAN_INIT</h2>
+        <button class="btn-init" onclick="launchSystem()">SİSTEMİ AÇ</button>
+    </div>
+
+    <div id="ar-layer">
+        <video id="webcam" playsinline muted autoplay></video>
+        <canvas id="ar_canvas"></canvas>
+        
+        <div id="chalk-container">
+            <div class="chalk-outline" id="silhouette"></div>
+        </div>
+
+        <div class="hud">
+            <div><span class="rec-indicator">●</span> SESLI DINLEME: AKTIF</div>
+            <div style="margin-top:5px; font-size: 18px;">MOD: <span id="mode-text">ÖN (FRONT)</span></div>
+            <div id="status-msg" style="font-size: 10px; margin-top:5px;">"ÇEK" veya "TAMAM" komutu bekleniyor...</div>
+        </div>
+    </div>
+
+<script>
+    let step = 0;
+    const modes = ["ÖN (FRONT)", "YAN (SIDE)", "ARKA (BACK)"];
+    let isProcessing = false; // Donma engelleyici kilit
+
+    // SES MOTORU - ASLA KAPANMAZ
+    const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = new Speech();
+    rec.lang = 'tr-TR';
+    rec.continuous = true;
+
+    rec.onresult = (e) => {
+        const text = e.results[e.results.length - 1][0].transcript.toLowerCase();
+        document.getElementById('status-msg').innerText = "Algılanan: " + text;
+        if (text.includes("çek") || text.includes("tamam")) {
+            executeCapture();
+        }
+    };
+
+    // Ses motoru düşerse anında geri kaldır
+    rec.onend = () => { rec.start(); };
+
+    function executeCapture() {
+        // Görsel Geri Bildirim
+        const f = document.createElement('div');
+        f.style.cssText = "position:fixed;inset:0;background:white;z-index:100;";
+        document.body.appendChild(f);
+        setTimeout(() => f.remove(), 100);
+
+        step++;
+        if (step < 3) {
+            document.getElementById('mode-text').innerText = modes[step];
+            // Silüet Yan/Arka Değişimi
+            const sil = document.getElementById('silhouette');
+            if(step === 1) sil.style.width = "40%";
+            if(step === 2) sil.style.width = "75%";
+        } else {
+            alert("TARAMA TAMAM. MODELLEME BAŞLIYOR.");
+        }
+    }
+
+    async function launchSystem() {
+        document.getElementById('scr-start').style.display = 'none';
+        document.getElementById('ar-layer').style.display = 'block';
+        rec.start();
+
+        const video = document.getElementById('webcam');
+        const canvas = document.getElementById('ar_canvas');
+        const ctx = canvas.getContext('2d');
+
+        const pose = new Pose({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${f}` });
+        pose.setOptions({ modelComplexity: 0, smoothLandmarks: true, minDetectionConfidence: 0.5 });
+
+        pose.onResults((res) => {
+            ctx.save();
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(res.image, 0, 0, canvas.width, canvas.height);
+            
+            if (res.poseLandmarks) {
+                // Donmayı önlemek için sadece ana eklemleri çiziyoruz
+                drawConnectors(ctx, res.poseLandmarks, POSE_CONNECTIONS, {color: 'rgba(255,255,255,0.4)', lineWidth: 1});
+            }
+            ctx.restore();
+            isProcessing = false; // İşlem bitti, yeni kareye izin ver
+        });
+
+        const camera = new Camera(video, {
+            onFrame: async () => {
+                // DONMA ENGELLEYİCİ KRİTİK MANTIK:
+                // Eğer işlemci hala önceki kareyi işliyorsa, yeni kareyi gönderme!
+                if (isProcessing) return; 
+                
+                isProcessing = true;
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                await pose.send({image: video});
+            },
+            width: 640, height: 480 // Donma devam ederse çözünürlüğü buradan 640/480 tutalım
+        });
+        camera.start();
+    }
+</script>
+</body>
+</html>
